@@ -9,7 +9,9 @@ FROM python:3.10-slim
 WORKDIR /srv/sova
 ENV PYTHONUNBUFFERED=1 OMP_NUM_THREADS=2
 COPY requirements.txt .
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==2.3.0" && pip install --no-cache-dir "numpy<2" -r requirements.txt
+RUN python -m pip download --no-deps --only-binary=:all: --no-cache-dir --dest /tmp/torch-wheel --index-url https://download.pytorch.org/whl/cpu "torch==2.3.0+cpu" \
+    && python -m pip install --no-cache-dir --index-url https://pypi.org/simple /tmp/torch-wheel/*.whl "numpy<2" -r requirements.txt \
+    && rm -r /tmp/torch-wheel
 COPY app app
 COPY config config
 COPY traffic_generator traffic_generator
