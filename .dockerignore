@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!requirements.txt
+!app/
+!app/**
+!config/
+!config/**
+!traffic_generator/
+!traffic_generator/**
+!scripts/
+!scripts/**
+!frontend/
+!frontend/**
+frontend/dist/
+frontend/node_modules/
+**/__pycache__/

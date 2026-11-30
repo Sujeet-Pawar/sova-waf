@@ -1,0 +1,45 @@
+seed: 42
+fast_mode: true
+
+data:
+  min_benign: 60000
+  min_attack: 18000
+  fast_benign: 4000
+  fast_attack: 2000
+  train_ratio: 0.70
+  val_ratio: 0.12
+  test_ratio: 0.18
+  mutation_ratio: 0.30
+  holdout_family: crlf_mutated
+
+paths:
+  raw_dir: data/raw
+  raw_real_dir: data/raw_real
+  normalized_dir: data/normalized
+  features_dir: data/features
+  models_dir: data/models
+  evaluation_dir: data/evaluation
+  registry_dir: data/registry
+  hot_db: data/hot.sqlite
+  cold_dir: data/cold
+
+fusion:
+  rule_weight: 0.489
+  iforest_weight: 0.380
+  transformer_weight: 0.131
+  behavioral_weight: 0.0
+  allow_max: 0.7053
+  flag_max: 0.8333
+  challenge_max: 0.8593
+  hard_rule: 0.85
+  tail_headroom: 0.02
+
+models:
+  transformer_layers: 4
+  transformer_dim: 128
+  transformer_heads: 8
+  transformer_ff: 512
+  max_tokens: 512
+  mask_token: 255
+  iforest_trees: 300
+  iforest_contamination: 0.01

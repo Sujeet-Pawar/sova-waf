@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: sova-waf
+    runtime: docker
+    plan: standard
+    healthCheckPath: /health
+    disk:
+      name: sova-data
+      mountPath: /srv/sova/data
+      sizeGB: 1
+    envVars:
+      - key: SOVA_SECRET_KEY
+        generateValue: true
+      - key: SOVA_API_KEY
+        generateValue: true
+      - key: SOVA_ADMIN_PASSWORD
+        generateValue: true
