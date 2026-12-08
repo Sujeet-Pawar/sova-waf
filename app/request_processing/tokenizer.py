@@ -13,10 +13,11 @@ def request_token_ids(
     query: str = "",
     body: str = "",
     max_len: int = MAX_SEQ,
+    *, pad: bool = True,
 ) -> list[int]:
     text = payload_for_model(method, path, query, body)
     raw = text.encode("utf-8", errors="replace")[:max_len]
     ids = [b if b < MASK_ID else 254 for b in raw]
-    if len(ids) < max_len:
+    if pad and len(ids) < max_len:
         ids = ids + [0] * (max_len - len(ids))
     return ids

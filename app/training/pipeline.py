@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.detection.anomaly.calibration import PercentileCalibrator
 from app.detection.anomaly.isolation_forest import score_iforest, train_iforest
 from app.detection.anomaly.transformer_model import TinyTransformer, anomaly_score, token_losses
+from app.detection.behavioral.detector import heuristic_score
 from app.detection.rules.engine import run_rules
 from app.feature_engine.pipeline import FeaturePipeline
 from app.request_processing.parser import record_to_parsed
@@ -101,17 +102,19 @@ def _tf_arch(cfg) -> dict:
     }
 
 
-def train_transformer_stage(split_records: dict, models_dir: Path | None = None) -> None:
+def train_transformer_stage(split_records: dict, models_dir: Path | None = None, *,
+                            initial_models: Path | None = None) -> list[float]:
     cfg = get_settings()
     models = models_dir or cfg.paths.resolve("models_dir")
     models.mkdir(parents=True, exist_ok=True)
     random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
-    arch = _tf_arch(cfg)
+    arch = (json.loads((initial_models / "arch.json").read_text())
+            if initial_models is not None else _tf_arch(cfg))
     seq = arch["seq"]
     train_b = [r for r in split_records["train"] if r["label"] == "benign"]
-    if cfg.fast_mode:
-        train_b = train_b[: min(len(train_b), 400)]
+    if cfg.fast_mode and initial_models is None:
+        train_b = random.sample(train_b, min(len(train_b), 400))
     model = TinyTransformer(
         dim=arch["dim"],
         layers=arch["layers"],
@@ -119,11 +122,16 @@ def train_transformer_stage(split_records: dict, models_dir: Path | None = None)
         ff=arch["ff"],
         seq=seq,
     )
-    opt = torch.optim.AdamW(model.parameters(), lr=cfg.model.lr, weight_decay=0.01)
+    learning_rate = cfg.model.lr
+    if initial_models is not None:
+        model.load_state_dict(torch.load(initial_models / "transformer.pt", map_location="cpu", weights_only=True))
+        learning_rate *= 0.1
+    opt = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01)
     device = "cpu"
     model.to(device)
     epochs = cfg.model.epochs_fast if cfg.fast_mode else cfg.model.epochs_full
     bs = cfg.model.batch_size
+    loss_history = []
     model.train()
     for _ in range(epochs):
         random.shuffle(train_b)
@@ -132,22 +140,35 @@ def train_transformer_stage(split_records: dict, models_dir: Path | None = None)
             ids = []
             for r in batch:
                 req = record_to_parsed(r)
-                ids.append(request_token_ids(req.method, req.path, req.query, req.body, seq))
-            x = torch.tensor(ids, dtype=torch.long, device=device)
+                ids.append(request_token_ids(req.method, req.path, req.query, req.body, seq, pad=False))
+            lengths = torch.tensor([len(row) for row in ids], device=device)
+            x = torch.tensor([row + [0] * (seq - len(row)) for row in ids], device=device)
             mask = torch.rand_like(x, dtype=torch.float) < cfg.model.mask_ratio
+            mask &= torch.arange(seq, device=device) < lengths[:, None]
+            if not mask.any():
+                continue
             masked = x.clone()
             masked[mask] = MASK_ID
             logits = model(masked)
-            loss = nn.functional.cross_entropy(logits[mask], x[mask]) if mask.any() else logits.sum() * 0
+            loss = nn.functional.cross_entropy(logits[mask], x[mask])
             opt.zero_grad()
             loss.backward()
             opt.step()
+            loss_history.append(loss.item())
     torch.save(model.state_dict(), models / "transformer.pt")
     (models / "arch.json").write_text(json.dumps(arch, indent=2), encoding="utf-8")
     (models / "tokenizer.json").write_text(json.dumps({"vocab": 256, "mask": MASK_ID, "seq": seq}), encoding="utf-8")
 
+    return loss_history
 
-def calibrate_and_fuse(split_records: dict, models_dir: Path | None = None) -> dict:
+
+def record_behavioral_score(record: dict) -> float:
+    """Score an offline session snapshot captured at request inspection time."""
+    snapshot = record.get("session_snapshot")
+    return heuristic_score(dict(snapshot)) if snapshot else 0.0
+
+
+def calibrate_and_fuse(split_records: dict, models_dir: Path | None = None, *, evaluation_dir: Path | None = None) -> dict:
     cfg = get_settings()
     models = models_dir or cfg.paths.resolve("models_dir")
     pipe = FeaturePipeline()
@@ -169,7 +190,7 @@ def calibrate_and_fuse(split_records: dict, models_dir: Path | None = None) -> d
     tf.eval()
 
     def component_scores(recs: list[dict]) -> tuple[np.ndarray, np.ndarray]:
-        rules, ifs, tfs, y = [], [], [], []
+        rules, ifs, tfs, behavior, y = [], [], [], [], []
         for r in recs:
             req = record_to_parsed(r)
             hits, rs, _ = run_rules(req)
@@ -178,8 +199,9 @@ def calibrate_and_fuse(split_records: dict, models_dir: Path | None = None) -> d
             ids = request_token_ids(req.method, req.path, req.query, req.body, arch["seq"])
             tfs.append(anomaly_score(token_losses(tf, ids), cfg.model.top_k_loss))
             rules.append(rs)
+            behavior.append(record_behavioral_score(r))
             y.append(1 if r.get("label") == "attack" else 0)
-        X = np.stack([rules, ifs, tfs], axis=1)
+        X = np.stack([rules, ifs, tfs, behavior], axis=1)
         return X, np.array(y)
 
     val = split_records["val"]
@@ -205,8 +227,7 @@ def calibrate_and_fuse(split_records: dict, models_dir: Path | None = None) -> d
         ],
         axis=1,
     )
-    # add zero behavioral column
-    Xf = np.concatenate([Xc, np.zeros((len(Xc), 1))], axis=1)
+    Xf = np.column_stack((Xc, Xv[:, 3]))
     lr = LogisticRegression(max_iter=400)
     if len(set(yv.tolist())) < 2:
         weights = cfg.fusion.default_weights
@@ -217,13 +238,12 @@ def calibrate_and_fuse(split_records: dict, models_dir: Path | None = None) -> d
         if coef.sum() == 0:
             coef = np.array([0.489, 0.380, 0.131, 0.0])
         coef = coef / coef.sum()
-        weights = {"rule": float(coef[0]), "iforest": float(coef[1]), "transformer": float(coef[2]), "behavioral": 0.0}
+        weights = {"rule": float(coef[0]), "iforest": float(coef[1]), "transformer": float(coef[2]), "behavioral": float(coef[3])}
         auc = float(roc_auc_score(yv, Xf @ coef))
-    fused = Xc @ np.array([weights["rule"], weights["iforest"], weights["transformer"]])
     bands = cfg.fusion.default_bands
     fusion = {"weights": weights, "bands": bands, "hard_rule": cfg.fusion.hard_rule, "val_auc": auc}
     (models / "fusion.json").write_text(json.dumps(fusion, indent=2), encoding="utf-8")
-    eval_dir = cfg.paths.resolve("evaluation_dir")
+    eval_dir = evaluation_dir or cfg.paths.resolve("evaluation_dir")
     (eval_dir / "val_fusion.json").write_text(json.dumps({"auc": auc, "n": len(yv), "weights": weights}), encoding="utf-8")
     return fusion
 
@@ -271,7 +291,7 @@ def evaluate_models(models: Path, splits: dict | None = None) -> dict:
         _, rule, hard = run_rules(req)
         scores = bundle.scores(req, pipe.transform(req), cfg.model.top_k_loss)
         calibrated = bundle.calibrated(rule, scores["iforest_raw"], scores["transformer_raw"])
-        return scores["iforest_raw"], decide(*calibrated, 0.0, hard, fusion)
+        return scores["iforest_raw"], decide(*calibrated, record_behavioral_score(row), hard, fusion)
     for row in rows:
         raw, decision = evaluate(row)
         ifs.append(raw)
