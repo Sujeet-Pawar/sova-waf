@@ -52,7 +52,7 @@ export default function Events() {
               </td>
               <td>{r.method}</td>
               <td>{(r.url || "").slice(0, 80)}</td>
-              <td>{Number(r.fused || 0).toFixed(3)}</td>
+              <td>{r.explanation?.reason === "hard_rule" ? "Skipped" : Number(r.fused || 0).toFixed(3)}</td>
               <td>{Number(r.latency_ms || 0).toFixed(1)}</td>
               <td><button onClick={() => setSel(r)}>Why?</button></td>
             </tr>
@@ -63,10 +63,9 @@ export default function Events() {
       {sel && <div className="explanation-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setSel(null); }}>
         <section className="explanation-dialog" role="dialog" aria-modal="true" aria-label="Request explanation">
           <button className="dialog-close" onClick={() => setSel(null)}>Close</button>
-          <h2>{sel.action === "block" ? "Why was this blocked?" : "Why was this allowed?"}</h2>
           <p>{sel.method} {sel.url}</p><p>Request ID: {sel.id}</p>
-          <Explanation explanation={sel.explanation} />
-          <p>Scores · rule {Number(sel.rule || 0).toFixed(3)} · forest {Number(sel.iforest || 0).toFixed(3)} · transformer {Number(sel.transformer || 0).toFixed(3)}</p>
+          <Explanation action={sel.action} explanation={sel.explanation} />
+          {sel.explanation?.reason !== "hard_rule" && <p>Scores · rule {Number(sel.rule || 0).toFixed(3)} · forest {Number(sel.iforest || 0).toFixed(3)} · transformer {Number(sel.transformer || 0).toFixed(3)}</p>}
           <button onClick={() => api("/api/feedback", { method: "POST", body: { request_id: sel.id, label: "true_positive" } })}>Mark attack</button>{" "}
           <button onClick={() => api("/api/feedback", { method: "POST", body: { request_id: sel.id, label: "false_positive" } })}>Mark genuine request</button>
         </section>

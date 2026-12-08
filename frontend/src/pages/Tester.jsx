@@ -83,15 +83,15 @@ export default function Tester() {
           <div className="panel">
             <div className={`pill ${result.action}`}>{result.action}</div>
             <p>
-              fused {result.fused?.toFixed?.(3) ?? result.fused} · {result.latency_ms?.toFixed?.(1)} ms
+              fused {result.hard_rule ? "skipped" : result.fused?.toFixed?.(3) ?? result.fused} · {result.latency_ms?.toFixed?.(1)} ms
             </p>
-            <p className="muted">
+            {!result.hard_rule && <p className="muted">
               rule {result.scores?.rule?.toFixed?.(3)} · forest {result.scores?.iforest?.toFixed?.(3)} · transformer{" "}
               {result.scores?.transformer?.toFixed?.(3)}
-            </p>
+            </p>}
           </div>
           <div className="panel">
-            <Explanation explanation={result.explanation} />
+            <Explanation action={result.action} explanation={result.explanation} />
           </div>
         </div>
       )}
